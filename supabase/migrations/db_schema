@@ -1,0 +1,200 @@
+/*
+  # Create Database Schema
+
+  1. New Tables
+    - `profiles` - User profiles with role-based access
+    - `categories` - Product categories with hierarchical structure
+    - `products` - Main products table with seller relationship
+    - `product_variants` - Product variations (size, color, etc.)
+    - `addresses` - User shipping/billing addresses
+
+  2. Security
+    - Enable RLS on all tables
+    - Add policies for authenticated users
+    - Public read access for categories and products
+    - User-specific access for profiles and addresses
+    - Seller-specific access for their products
+
+  3. Enums
+    - `user_role` - buyer, seller, both, admin
+    - `product_status` - draft, active, inactive
+*/
+
+-- Create ENUM types
+DO $$ BEGIN
+  CREATE TYPE public.user_role AS ENUM ('buyer', 'seller', 'both', 'admin');
+EXCEPTION
+  WHEN duplicate_object THEN null;
+END $$;
+
+DO $$ BEGIN
+  CREATE TYPE public.product_status AS ENUM ('draft', 'active', 'inactive');
+EXCEPTION
+  WHEN duplicate_object THEN null;
+END $$;
+
+-- Create profiles table
+CREATE TABLE IF NOT EXISTS public.profiles (
+  id uuid NOT NULL PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  email text UNIQUE NOT NULL,
+  first_name text,
+  last_name text,
+  phone text,
+  role public.user_role DEFAULT 'buyer'::public.user_role NOT NULL,
+  avatar_url text,
+  is_verified boolean DEFAULT FALSE NOT NULL,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+-- Create categories table
+CREATE TABLE IF NOT EXISTS public.categories (
+  id uuid NOT NULL PRIMARY KEY DEFAULT gen_random_uuid(),
+  name text NOT NULL,
+  slug text UNIQUE NOT NULL,
+  description text,
+  image_url text,
+  parent_id uuid REFERENCES public.categories(id) ON DELETE SET NULL,
+  is_active boolean DEFAULT TRUE NOT NULL,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+-- Create products table
+CREATE TABLE IF NOT EXISTS public.products (
+  id uuid NOT NULL PRIMARY KEY DEFAULT gen_random_uuid(),
+  seller_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
+  category_id uuid REFERENCES public.categories(id) ON DELETE SET NULL,
+  name text NOT NULL,
+  description text,
+  price numeric(10, 2) NOT NULL,
+  original_price numeric(10, 2),
+  sku text UNIQUE,
+  stock_quantity integer DEFAULT 0 NOT NULL,
+  images jsonb DEFAULT '[]'::jsonb NOT NULL,
+  tags text[] DEFAULT '{}'::text[] NOT NULL,
+  status public.product_status DEFAULT 'draft'::public.product_status NOT NULL,
+  rating numeric(2, 1) DEFAULT 0.0 NOT NULL,
+  review_count integer DEFAULT 0 NOT NULL,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+-- Create product_variants table
+CREATE TABLE IF NOT EXISTS public.product_variants (
+  id uuid NOT NULL PRIMARY KEY DEFAULT gen_random_uuid(),
+  product_id uuid NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
+  name text NOT NULL,
+  value text NOT NULL,
+  price_adjustment numeric(10, 2) DEFAULT 0.0 NOT NULL,
+  stock_quantity integer DEFAULT 0 NOT NULL,
+  sku text UNIQUE,
+  created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+-- Create addresses table
+CREATE TABLE IF NOT EXISTS public.addresses (
+  id uuid NOT NULL PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  first_name text NOT NULL,
+  last_name text NOT NULL,
+  phone text,
+  address_line_1 text NOT NULL,
+  address_line_2 text,
+  city text NOT NULL,
+  state text NOT NULL,
+  postal_code text NOT NULL,
+  country text NOT NULL,
+  is_default boolean DEFAULT FALSE NOT NULL,
+  address_type text DEFAULT 'home' NOT NULL,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+-- Set up Row Level Security (RLS)
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.categories ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.product_variants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.addresses ENABLE ROW LEVEL SECURITY;
+
+-- Policies for profiles table
+CREATE POLICY "Public profiles are viewable by everyone"
+  ON public.profiles
+  FOR SELECT
+  USING (true);
+
+CREATE POLICY "Users can insert their own profile"
+  ON public.profiles
+  FOR INSERT
+  WITH CHECK (auth.uid() = id);
+
+CREATE POLICY "Users can update their own profile"
+  ON public.profiles
+  FOR UPDATE
+  USING (auth.uid() = id);
+
+-- Policies for categories table (read-only for public)
+CREATE POLICY "Categories are viewable by everyone"
+  ON public.categories
+  FOR SELECT
+  USING (true);
+
+-- Policies for products table
+CREATE POLICY "Products are viewable by everyone"
+  ON public.products
+  FOR SELECT
+  USING (true);
+
+CREATE POLICY "Sellers can insert their own products"
+  ON public.products
+  FOR INSERT
+  WITH CHECK (auth.uid() = seller_id);
+
+CREATE POLICY "Sellers can update their own products"
+  ON public.products
+  FOR UPDATE
+  USING (auth.uid() = seller_id);
+
+CREATE POLICY "Sellers can delete their own products"
+  ON public.products
+  FOR DELETE
+  USING (auth.uid() = seller_id);
+
+-- Policies for product_variants table
+CREATE POLICY "Product variants are viewable by everyone"
+  ON public.product_variants
+  FOR SELECT
+  USING (true);
+
+CREATE POLICY "Sellers can manage their product variants"
+  ON public.product_variants
+  FOR ALL
+  USING (
+    EXISTS (
+      SELECT 1 FROM public.products 
+      WHERE products.id = product_variants.product_id 
+      AND products.seller_id = auth.uid()
+    )
+  );
+
+-- Policies for addresses table
+CREATE POLICY "Users can view their own addresses"
+  ON public.addresses
+  FOR SELECT
+  USING (auth.uid() = user_id);
+
+CREATE POLICY "Users can insert their own addresses"
+  ON public.addresses
+  FOR INSERT
+  WITH CHECK (auth.uid() = user_id);
+
+CREATE POLICY "Users can update their own addresses"
+  ON public.addresses
+  FOR UPDATE
+  USING (auth.uid() = user_id);
+
+CREATE POLICY "Users can delete their own addresses"
+  ON public.addresses
+  FOR DELETE
+  USING (auth.uid() = user_id);
